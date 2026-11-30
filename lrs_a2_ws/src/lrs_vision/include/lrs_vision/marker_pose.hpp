@@ -94,13 +94,21 @@ inline std::optional<cv::Vec3d> markerInOptical(
     {static_cast<float>(-h), static_cast<float>(-h), 0.0f}};
   cv::Vec3d rvec, tvec;
   bool ok = false;
+    auto finite = [](const cv::Vec3d & v) {
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+  };
   try {
     ok = cv::solvePnP(
       object, corners, cv::Mat(cam.K), cam.D, rvec, tvec, false, cv::SOLVEPNP_IPPE_SQUARE);
+    // IPPE_SQUARE obcas vrati NaN, ked je znacka presne rovnobezna s obrazom (dron nad roverom)
+    if (ok && !finite(tvec)) {
+      ok = cv::solvePnP(
+        object, corners, cv::Mat(cam.K), cam.D, rvec, tvec, false, cv::SOLVEPNP_ITERATIVE);
+    }
   } catch (const cv::Exception &) {
     return std::nullopt;
   }
-  if (!ok || tvec[2] <= 0.0) {  // znacka musi byt pred kamerou
+  if (!ok || !finite(tvec) || tvec[2] <= 0.0) {  // znacka musi byt pred kamerou
     return std::nullopt;
   }
   return tvec;
