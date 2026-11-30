@@ -126,6 +126,7 @@ int main(int argc, char ** argv)
   std::deque<std::pair<double, Vec3>> acc_hist;   // (cas, zrychlenie drona)
   Vec3 prev_vel{}, tilt{};   // tilt = naklon [rad] v smere x, y (ENU)
   long ff_n = 0, ff_big = 0;
+  int g_losses = 0;
   double acc_se = 0.0, gv_max = 0.0;
   int acc_n = 0;
   std::vector<double> gvx;
@@ -221,6 +222,10 @@ int main(int argc, char ** argv)
         if (lrs_control::inFootprint(rel, st0.yaw, st0.pos.z, cam)) {
           obs.push_back({g_next_det, {rpos.x + g_noise(rng) + kt * (tilt.x - tilt_old.x),
               rpos.y + g_noise(rng) + kt * (tilt.y - tilt_old.y), 0.0}});
+          // solvePnP IPPE_SQUARE obcas vrati NaN, ked je znacka presne pod kamerou
+          if (track_t > 0.0 && std::fmod(g_next_det - track_t, 20.0) < 0.1) {
+            obs.back().p = {std::nan(""), std::nan(""), std::nan("")};
+          }
         }
         g_next_det += 1.0 / 28.0;
       }
@@ -228,6 +233,9 @@ int main(int argc, char ** argv)
     }
     ex.tick(veh.t(), obs);
     const auto st = veh.state();
+    if (sc == "gazebo" && track_t > 0.0 && prev == State::TRACK && ex.state() == State::SEARCH) {
+      ++g_losses;
+    }
     if (sc == "gazebo" && ex.state() == State::TRACK) {
       if (track_t < 0.0) {track_t = veh.t();}
       if (veh.t() > track_t + 10.0) {
@@ -366,11 +374,12 @@ int main(int argc, char ** argv)
     }
     std::printf("gazebo (naklon %s): odchylka nad roverom RMS %.2f m, max %.2f m\n"
       "  feedforward > 0.6 m/s: %.1f %% tickov, max rychlost drona %.2f m/s\n"
-      "  naklon RMS %.1f deg, kmitanie vx %.2f Hz s amplitudou %.2f m/s\n",
+      "  naklon RMS %.1f deg, kmitanie vx %.2f Hz s amplitudou %.2f m/s\n"
+      "  NaN detekcie kazdych 20 s, straty cielu: %d\n",
       tilt_sign > 0 ? "+" : "-", rms, emax, 100.0 * ff_big / std::max(ff_n, 1L), gv_max,
-      tilt_rms, best_f, best_a);
+      tilt_rms, best_f, best_a, g_losses);
     ok = track_t > 0.0 && ex.state() == State::TRACK && rms < 0.3 && ff_big < 0.02 * ff_n &&
-      tilt_rms < 3.0;
+      tilt_rms < 3.0 && g_losses == 0;
   } else if (sc == "lost") {
     double worst = 0.0;
     for (std::size_t i = 0; i < lost_delay.size(); ++i) {

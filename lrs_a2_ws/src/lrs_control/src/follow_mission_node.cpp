@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -125,6 +126,11 @@ private:
     if (m.header.frame_id != "map") {
       RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
         "target/pose ma frame '%s', cakam 'map' -> ignorujem", m.header.frame_id.c_str());
+      return;
+    }
+    if (!std::isfinite(m.pose.position.x) || !std::isfinite(m.pose.position.y)) {
+      RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
+        "target/pose obsahuje NaN -> ignorujem (chyba v detektore)");
       return;
     }
     lrs_control::TargetObs o;

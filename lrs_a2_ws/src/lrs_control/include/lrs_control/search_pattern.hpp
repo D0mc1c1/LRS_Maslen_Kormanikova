@@ -52,8 +52,8 @@ inline std::vector<Vec3> expandingSquare(const Vec3 & center, const SearchPatter
 {
   std::vector<Vec3> pts{center};
   const double d = searchSpacing(p);
-  if (d <= 0.0) {
-    return pts;
+  if (d <= 0.0 || !std::isfinite(center.x) || !std::isfinite(center.y)) {
+    return pts;   // s NaN by sa cyklus nizsie nikdy neskoncil
   }
   const double dirs[4][2] = {{1.0, 0.0}, {0.0, 1.0}, {-1.0, 0.0}, {0.0, -1.0}};
   double x = center.x, y = center.y;

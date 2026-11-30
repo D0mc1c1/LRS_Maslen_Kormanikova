@@ -43,10 +43,25 @@ const char * FollowExecutor::name(State s)
   return "?";
 }
 
-void FollowExecutor::tick(double now, const std::vector<TargetObs> & obs)
+void FollowExecutor::tick(double now, const std::vector<TargetObs> & obs_in)
 {
   now_ = now;
   const VehicleState st = vehicle_.state();
+
+  // detekcie s NaN/inf zahodit: jedna by navzdy pokazila filter (odhad aj setpoint = NaN)
+  std::vector<TargetObs> obs;
+  obs.reserve(obs_in.size());
+  for (const auto & o : obs_in) {
+    if (std::isfinite(o.t) && std::isfinite(o.p.x) && std::isfinite(o.p.y)) {
+      obs.push_back(o);
+    } else {
+      ++bad_obs_;
+    }
+  }
+  if (bad_obs_ > 0 && now_ - bad_obs_log_t_ > 5.0) {
+    bad_obs_log_t_ = now_;
+    log_("ignorujem detekcie s NaN (spolu " + std::to_string(bad_obs_) + ")");
+  }
 
   // spojenie stratene -> prestat riadit
   if (controlState()) {
@@ -320,7 +335,12 @@ void FollowExecutor::onTrack(
   // 2. kam mierit: predikcia o track_lead dopredu, najviac lost_timeout od poslednej detekcie
   const double t_pred = std::min(now + p_.track_lead, tracker_.lastUpdate() + p_.lost_timeout);
   est_ = tracker_.predict(now);
-  const Vec3 aim = tracker_.predict(t_pred);
+  Vec3 aim = tracker_.predict(t_pred);
+  if (!std::isfinite(aim.x) || !std::isfinite(aim.y)) {   // poistka, nemalo by nastat
+    log_("TRACK: odhad nie je cislo, filter resetujem z poslednej detekcie");
+    tracker_.reset(last_obs_.p, last_obs_.t);
+    est_ = aim = last_obs_.p;
+  }
   const Vec3 goal{aim.x, aim.y, launch_.z + p_.follow_alt};
 
   // 3. setpoint sa k cielu posuva najviac track_max_speed (bez skokov)

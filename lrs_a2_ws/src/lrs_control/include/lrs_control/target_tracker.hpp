@@ -45,6 +45,9 @@ public:
   // true = detekcia pouzita
   bool update(const Vec3 & z, double t)
   {
+    if (!std::isfinite(z.x) || !std::isfinite(z.y) || !std::isfinite(t)) {
+      return false;   // NaN by pokazil x a v natrvalo
+    }
     if (!init_) {
       reset(z, t);
       return true;
