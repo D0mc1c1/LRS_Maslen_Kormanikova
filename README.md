@@ -344,12 +344,12 @@ Podrobná dokumentácia: [`docs/zadanie2/zadanie2.pdf`](docs/zadanie2/zadanie2.p
 
 Zadanie je rozdelené na štyri časti, ktoré na seba nadväzujú:
 
-1. §1 – dve vozidlá prepojené do ROS 2
-2. §2 – hľadanie a identifikácia vlastnej značky
-3. §3 – prepočet detekcie na polohu vo svete
-4. §4 – sledovanie roveru a cyklus strata/nájdenie
+1.  dve vozidlá prepojené do ROS 2
+2.  hľadanie a identifikácia vlastnej značky
+3.  prepočet detekcie na polohu vo svete
+4.  sledovanie roveru a cyklus strata/nájdenie
 
-Prácu sme rozdelili podľa vrstiev systému: **spúšťanie a videnie** (`lrs_bringup`, `lrs_vision`) a **riadenie** (`lrs_control`). Obe vrstvy spája jediné rozhranie, téma `/drone_N/target/pose`, takže sa dali vyvíjať súbežne.
+Prácu sme rozdelili podľa vrstiev systému: **spúšťanie a videnie** (`lrs_bringup`, `lrs_vision`) a **riadenie** (`lrs_control`). Obe vrstvy spája jediné rozhranie, téma `/drone_N/target/pose`.
 
 ---
 
@@ -480,7 +480,7 @@ ros2 launch lrs_bringup bringup.launch.py truth:=true                     # term
 - konzoly SITL: `tmux attach -t sitl2x` (prepínanie `Ctrl+b 0` / `Ctrl+b 1`, odpojenie `Ctrl+b d`)
 - podľa verzie MAVROS: ak `check_bringup.sh` hlási témy `/drone_N/mavros/mavros/...`, spusti bring-up s `mavros_ns:=drone` (natrvalo `export LRS_MAVROS_NS=drone`)
 
-## §1 – dve vozidlá v ROS 2
+## 1 – dve vozidlá v ROS 2
 
 - `sitl_2x.sh` zbuilduje ArduCopter raz a spustí dva SITL (`--instance 0/1`, `--sysid 1/2`, streamrate 20 Hz)
 - `bringup.launch.py` spustí dva MAVROS a bridge `image_raw` + `camera_info` oboch kamier
@@ -490,7 +490,7 @@ ros2 launch lrs_bringup bringup.launch.py truth:=true                     # term
 ros2 run lrs_bringup check_bringup.sh       # -> "Vsetko PASS (2 dron/y)"
 ```
 
-## §2 – hľadanie a identifikácia značky
+## 2 – hľadanie a identifikácia značky
 
 Dron vzlietne (drone_1 10 m, drone_2 12 m) a letí po rozširujúcom sa štvorci s rozostupom podľa záberu kamery. Detektor publikuje len značku s `id == SYSID_THISMAV`, cudziu ignoruje. Sledovanie začne po 3 detekciách za 1 s.
 
@@ -503,7 +503,7 @@ ros2 run rqt_image_view rqt_image_view /drone_1/aruco_detector/debug      # ladi
 - `slow:=true` – dlhšie timeouty pre pomalú simuláciu
 - v logu: `SEARCH -> TRACK (ciel potvrdeny …)`, `ignorujem cudziu znacku id 2 (moja je 1)`
 
-## §3 – poloha roveru vo svete
+## 3 – poloha roveru vo svete
 
 Rohy značky → `solvePnP` (`SOLVEPNP_IPPE_SQUARE`, intrinziky z `camera_info`, strana čierneho štvorca 0.638 m) → telo drona (kamera 3 cm pod telom, pitch 90°) → lokálne ENU (poloha a natočenie z MAVROS).
 
@@ -515,7 +515,7 @@ ros2 launch lrs_bringup follow.launch.py drones:=1 slow:=true      # Ctrl+C vo v
 
 - `verify_pose.py` porovná odhad so skutočnou polohou roveru z Gazeba (len na overenie, misia ju nepoužíva) a vypíše medián chyby, stály posun a pomer vzdialeností
 
-## §4 – sledovanie a cyklus strata/nájdenie
+## 4 – sledovanie a cyklus strata/nájdenie
 
 Alfa-beta filter odhaduje polohu a rýchlosť roveru, dron sa drží 6 m nad ním. Po `lost_timeout` bez detekcie začne nové hľadanie od aktuálnej polohy. Misia nikdy nepristáva.
 
@@ -531,7 +531,8 @@ ros2 run lrs_control follow_sim gazebo                                    # offl
 
 | Udalosť | Reakcia programu |
 |---|---|
-| `~/abort` | prepne do `abort_mode` (LOITER), ďalej riadi ArduPilot |
+| `~/abort` (z ľubovoľného stavu) | prepne do `abort_mode` (LOITER), ďalej riadi ArduPilot |
+| chyba pri štarte (dron už armnutý, GUIDED/arm zlyhá, vzlet nedosiahne výšku) | ABORT, prestane riadiť |
 | strata cieľa dlhšie ako `lost_timeout` | nové hľadanie od aktuálnej polohy vo výške hľadania |
 | detekcia s NaN | zahodí sa (detektor aj `follow_mission`), filter sa nepokazí |
 | pilot prepne mód, MAVROS spadne | prestane posielať setpointy, nebojuje s pilotom |
@@ -539,6 +540,8 @@ ros2 run lrs_control follow_sim gazebo                                    # offl
 ---
 
 ## Stavový automat A2
+
+Do `ABORT` sa dá prejsť z **každého stavu**. Služba `~/abort` prepne dron do `abort_mode` (LOITER), pri chybe, strate spojenia alebo zásahu pilota program len prestane posielať príkazy a nebojuje s pilotom.
 
 ```mermaid
 flowchart TB
@@ -550,8 +553,21 @@ flowchart TB
     F -->|3 detekcie za 1 s| G[TRACK]
     G -->|lost_timeout bez detekcie| F
 
-    F -. abort / strata spojenia .-> X[ABORT]
-    G -. abort / strata spojenia .-> X
+    B -. abort / dron už armnutý .-> X[ABORT]
+    C -. abort / GUIDED zlyhal / strata spojenia .-> X
+    D -. abort / arm zlyhal / strata spojenia .-> X
+    E -. abort / výška nedosiahnutá / pilot / strata spojenia .-> X
+    F -. abort / pilot / strata spojenia .-> X
+    G -. abort / pilot / strata spojenia .-> X
 
-    X --> Y([LOITER, ďalej riadi ArduPilot])
+    X -->|služba ~/abort| L([LOITER, ďalej riadi ArduPilot])
+    X -->|chyba, pilot, strata spojenia| N([prestane riadiť, nič neprikazuje])
 ```
+
+| Stav | Čo spôsobí ABORT |
+|---|---|
+| WAIT_CONNECTION | dron je už armnutý pred štartom, `~/abort` |
+| SET_MODE | GUIDED sa nepodarí nastaviť, strata spojenia, `~/abort` |
+| ARM | arm sa nepodarí (prearm checky), strata spojenia, `~/abort` |
+| TAKEOFF | vzlet nedosiahne výšku včas, pilot zmení režim, strata spojenia, `~/abort` |
+| SEARCH, TRACK | pilot prevezme riadenie, strata spojenia, `~/abort` |
