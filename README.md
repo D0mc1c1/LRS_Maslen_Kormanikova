@@ -309,3 +309,249 @@ flowchart TB
 
     X --> M
 ```
+
+---
+
+# LRS – Zadanie č.2 - Find-and-follow (nájdi a sleduj rover)
+
+Druhé zadanie rozširuje riadiaci uzol zo Zadania 1. Dva drony v Gazebe naraz hľadajú a potom sledujú každý svoj pohybujúci sa rover len pomocou spodnej kamery. Cieľom zadania je:
+- spustiť a prepojiť dve vozidlá v ROS 2 (2× SITL, 2× MAVROS, kamery),
+- nájsť vlastnú ArUco značku a ignorovať cudziu,
+- prepočítať detekciu na polohu roveru vo svete,
+- sledovať náhodne sa pohybujúci rover, po strate ho znova nájsť a nikdy nepristáť.
+
+Zadanie 2 má vlastný workspace `lrs_a2_ws` s tromi balíkmi:
+- `lrs_bringup` – spúšťanie oboch dronov, launch misie, kontrolné a testovacie skripty,
+- `lrs_vision` – ArUco detektor a výpočet polohy značky vo svete,
+- `lrs_control` – stavový automat misie `follow_mission` (hľadanie, sledovanie, abort).
+
+Podrobná dokumentácia: [`docs/zadanie2/zadanie2.pdf`](docs/zadanie2/zadanie2.pdf).
+
+---
+
+## Obsah
+
+- [Prehľad zadania 2](#prehľad-zadania-2)
+- [Štruktúra workspace](#štruktúra-workspace)
+- [Architektúra systému A2](#architektúra-systému-a2)
+- [Build projektu A2](#build-projektu-a2)
+- [Spustenie simulácie](#spustenie-simulácie)
+- [Stavový automat A2](#stavový-automat-a2)
+
+---
+
+## Prehľad zadania 2
+
+Zadanie je rozdelené na štyri časti, ktoré na seba nadväzujú:
+
+1. §1 – dve vozidlá prepojené do ROS 2
+2. §2 – hľadanie a identifikácia vlastnej značky
+3. §3 – prepočet detekcie na polohu vo svete
+4. §4 – sledovanie roveru a cyklus strata/nájdenie
+
+Prácu sme rozdelili podľa vrstiev systému: **spúšťanie a videnie** (`lrs_bringup`, `lrs_vision`) a **riadenie** (`lrs_control`). Obe vrstvy spája jediné rozhranie, téma `/drone_N/target/pose`, takže sa dali vyvíjať súbežne.
+
+---
+
+## Štruktúra workspace
+
+```text
+LRS_Maslen_Kormanikova/
+├── README.md
+├── docs/
+│   └── zadanie2/
+│       ├── zadanie2.tex
+│       └── zadanie2.pdf
+└── lrs_a2_ws/
+    ├── README.md
+    └── src/
+        ├── lrs_bringup/
+        │   ├── config/
+        │   │   ├── bridge.yaml
+        │   │   └── bridge_truth.yaml
+        │   ├── launch/
+        │   │   ├── bringup.launch.py
+        │   │   └── follow.launch.py
+        │   ├── scripts/
+        │   │   ├── sitl_2x.sh
+        │   │   ├── check_bringup.sh
+        │   │   ├── verify_pose.py
+        │   │   ├── run_follow_test.sh
+        │   │   ├── analyze_follow_log.py
+        │   │   └── record.sh
+        │   ├── CMakeLists.txt
+        │   └── package.xml
+        │
+        ├── lrs_vision/
+        │   ├── config/
+        │   │   └── vision.yaml
+        │   ├── include/
+        │   │   └── lrs_vision/
+        │   │       └── marker_pose.hpp
+        │   ├── src/
+        │   │   └── aruco_detector_node.cpp
+        │   ├── test/
+        │   │   └── marker_pose_test.cpp
+        │   ├── CMakeLists.txt
+        │   └── package.xml
+        │
+        ├── lrs_control/
+        │   ├── config/
+        │   │   └── follow.yaml
+        │   ├── include/
+        │   │   └── lrs_control/
+        │   │       ├── follow_executor.hpp
+        │   │       ├── search_pattern.hpp
+        │   │       └── target_tracker.hpp
+        │   ├── src/
+        │   │   ├── follow_mission_node.cpp
+        │   │   ├── follow_executor.cpp
+        │   │   ├── fake_target_node.cpp
+        │   │   └── mavros_vehicle.cpp
+        │   ├── test/
+        │   │   ├── follow_sim.cpp
+        │   │   └── sim_vehicle.hpp
+        │   ├── CMakeLists.txt
+        │   └── package.xml
+        │
+        └── lrs_planning/          (plánovač zo Zadania 1)
+```
+
+---
+
+## Architektúra systému A2
+
+Tok dát pre jeden dron (`drone_N`), druhý je identický:
+
+```mermaid
+flowchart LR
+    GZ["Gazebo<br/>fyzika, kamera"] -->|obraz| BR["ros_gz_bridge"]
+    BR -->|"image_raw, camera_info"| DET["aruco_detector<br/>vnímanie"]
+    GZ -->|"FDM 9002 / 9012"| SITL["ArduPilot SITL"]
+    SITL -->|"MAVLink 14550 / 14560"| MAV["MAVROS<br/>/drone_N/mavros"]
+    MAV -->|poloha drona| DET
+    DET -->|"/drone_N/target/pose"| FM["follow_mission<br/>rozhodovanie + riadenie"]
+    MAV -->|stav, poloha| FM
+    FM -->|setpointy, služby| MAV
+```
+
+| Téma / služba (namespace `/drone_N`) | Typ | Význam |
+|---|---|---|
+| `target/pose` | `geometry_msgs/PoseStamped` | poloha vlastného roveru (len pri detekcii vlastnej značky) |
+| `follow_mission/state` | `std_msgs/String` | aktuálny stav automatu |
+| `follow_mission/abort` | `std_srvs/Trigger` | abort → LOITER (nikdy LAND) |
+| `aruco_detector/debug` | `sensor_msgs/Image` | ladiaci obraz (`debug:=true`) |
+
+---
+
+## Build projektu A2
+
+- naklonujeme repozitár z vetvy `z2_final`
+
+```bash
+source /opt/ros/$ROS_DISTRO/setup.bash
+cd ~
+git clone -b z2_final https://github.com/D0mc1c1/LRS_Maslen_Kormanikova.git
+```
+
+- zbuildíme workspace Zadania 2
+
+```bash
+source /opt/ros/$ROS_DISTRO/setup.bash
+cd ~/LRS_Maslen_Kormanikova/lrs_a2_ws
+colcon build --symlink-install
+source install/setup.bash
+```
+
+Potrebné: ROS 2 Jazzy, MAVROS, `ros_gz_bridge`, `cv_bridge`, OpenCV s ArUco, `tmux`, ArduPilot v `~/ardupilot` a repozitár predmetu [LRS-URK](https://github.com/KocurMaros/LRS-URK) v `~/LRS-URK`.
+
+---
+
+## Spustenie simulácie
+
+Každý krok vo vlastnom termináli:
+
+```bash
+cd ~/LRS-URK && scripts/run_gazebo.sh fei_lrs_precision_landing.world   # terminál 1
+ros2 run lrs_bringup sitl_2x.sh --no-build                                # terminál 2
+ros2 launch lrs_bringup bringup.launch.py truth:=true                     # terminál 3
+```
+
+- konzoly SITL: `tmux attach -t sitl2x` (prepínanie `Ctrl+b 0` / `Ctrl+b 1`, odpojenie `Ctrl+b d`)
+- podľa verzie MAVROS: ak `check_bringup.sh` hlási témy `/drone_N/mavros/mavros/...`, spusti bring-up s `mavros_ns:=drone` (natrvalo `export LRS_MAVROS_NS=drone`)
+
+## §1 – dve vozidlá v ROS 2
+
+- `sitl_2x.sh` zbuilduje ArduCopter raz a spustí dva SITL (`--instance 0/1`, `--sysid 1/2`, streamrate 20 Hz)
+- `bringup.launch.py` spustí dva MAVROS a bridge `image_raw` + `camera_info` oboch kamier
+- kontrola: každá téma má skutočného publishera, MAVROS je pripojený, poloha aspoň 3 Hz
+
+```bash
+ros2 run lrs_bringup check_bringup.sh       # -> "Vsetko PASS (2 dron/y)"
+```
+
+## §2 – hľadanie a identifikácia značky
+
+Dron vzlietne (drone_1 10 m, drone_2 12 m) a letí po rozširujúcom sa štvorci s rozostupom podľa záberu kamery. Detektor publikuje len značku s `id == SYSID_THISMAV`, cudziu ignoruje. Sledovanie začne po 3 detekciách za 1 s.
+
+```bash
+ros2 launch lrs_bringup follow.launch.py slow:=true debug:=true          # oba drony
+ros2 run rqt_image_view rqt_image_view /drone_1/aruco_detector/debug      # ladiaci obraz
+```
+
+- `drones:=1` – len jeden dron, `fake:=true` – falošný rover namiesto detektora
+- `slow:=true` – dlhšie timeouty pre pomalú simuláciu
+- v logu: `SEARCH -> TRACK (ciel potvrdeny …)`, `ignorujem cudziu znacku id 2 (moja je 1)`
+
+## §3 – poloha roveru vo svete
+
+Rohy značky → `solvePnP` (`SOLVEPNP_IPPE_SQUARE`, intrinziky z `camera_info`, strana čierneho štvorca 0.638 m) → telo drona (kamera 3 cm pod telom, pitch 90°) → lokálne ENU (poloha a natočenie z MAVROS).
+
+```bash
+ros2 run lrs_vision marker_pose_test                              # offline test výpočtu
+ros2 run lrs_bringup verify_pose.py 1 --csv ~/verify_d1.csv        # spustiť, kým dron stojí
+ros2 launch lrs_bringup follow.launch.py drones:=1 slow:=true      # Ctrl+C vo verify = súhrn
+```
+
+- `verify_pose.py` porovná odhad so skutočnou polohou roveru z Gazeba (len na overenie, misia ju nepoužíva) a vypíše medián chyby, stály posun a pomer vzdialeností
+
+## §4 – sledovanie a cyklus strata/nájdenie
+
+Alfa-beta filter odhaduje polohu a rýchlosť roveru, dron sa drží 6 m nad ním. Po `lost_timeout` bez detekcie začne nové hľadanie od aktuálnej polohy. Misia nikdy nepristáva.
+
+```bash
+~/LRS-URK/scripts/randomize_rovers.py --seed 42                           # náhodný pohyb roverov
+ros2 service call /drone_1/follow_mission/abort std_srvs/srv/Trigger      # abort -> LOITER
+ros2 run lrs_bringup run_follow_test.sh --slow 42 7 123                   # automatický test so seedmi
+ros2 run lrs_control follow_sim gazebo                                    # offline test automatu
+```
+
+- `run_follow_test.sh`: rosbag, randomizér, misia 300 s, pristátie po skončení misie a vyhodnotenie (`TRACK`, strata → nájdenie, ABORT), výsledky v `~/lrs_tests/seed<N>_<čas>/`
+- v logu: `TRACK -> SEARCH (ciel strateny …)`, `… znova najdeny po … s`
+
+| Udalosť | Reakcia programu |
+|---|---|
+| `~/abort` | prepne do `abort_mode` (LOITER), ďalej riadi ArduPilot |
+| strata cieľa dlhšie ako `lost_timeout` | nové hľadanie od aktuálnej polohy vo výške hľadania |
+| detekcia s NaN | zahodí sa (detektor aj `follow_mission`), filter sa nepokazí |
+| pilot prepne mód, MAVROS spadne | prestane posielať setpointy, nebojuje s pilotom |
+
+---
+
+## Stavový automat A2
+
+```mermaid
+flowchart TB
+    A([Štart]) --> B[WAIT_CONNECTION]
+    B --> C[SET_MODE]
+    C --> D[ARM]
+    D --> E[TAKEOFF]
+    E --> F[SEARCH]
+    F -->|3 detekcie za 1 s| G[TRACK]
+    G -->|lost_timeout bez detekcie| F
+
+    F -. abort / strata spojenia .-> X[ABORT]
+    G -. abort / strata spojenia .-> X
+
+    X --> Y([LOITER, ďalej riadi ArduPilot])
+```
