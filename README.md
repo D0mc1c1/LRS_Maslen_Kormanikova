@@ -127,13 +127,13 @@ flowchart TD
 
 ## Build projektu
 
-- v prvom rade si vytvoríme pracovný priestor a naklonujeme zadanie z main vetvy
+- v prvom rade si vytvoríme pracovný priestor a naklonujeme zadanie z vetvy `devel`
 
 ```bash
 source /opt/ros/$ROS_DISTRO/setup.bash
 mkdir -p ~/lrs_ws/src
 cd ~/lrs_ws/src
-git clone https://github.com/D0mc1c1/LRS_Maslen_Kormanikova.git
+git clone -b devel https://github.com/D0mc1c1/LRS_Maslen_Kormanikova.git
 cd ~/lrs_ws
 ```
 
@@ -148,6 +148,13 @@ source install/setup.bash
 
 Zbuildujú sa len balíky Zadania 1 (`lrs_planning`, `lrs_control`). Workspace Zadania 2 (`lrs_a2_ws`)
 colcon preskočí kvôli súboru `COLCON_IGNORE`.
+
+- príkazy Zadania 1 nižšie používajú cesty `src/...` relatívne ku koreňu repozitára, preto ich spúšťame odtiaľ (v každom novom termináli):
+
+```bash
+source ~/lrs_ws/install/setup.bash
+cd ~/lrs_ws/src/LRS_Maslen_Kormanikova
+```
 
 ## A1.1 – plánovač
 - spustíme plánovač a pracujeme s mapou v PCD formáte
@@ -463,7 +470,7 @@ flowchart LR
 
 ## Build projektu A2
 
-- naklonujeme repozitár z vetvy `devel` (ak už je naklonovaný kvôli Zadaniu 1, stačí `git pull` a pokračovať ďalším krokom s jeho cestou)
+- naklonujeme repozitár z vetvy `devel` do domovského priečinka (aj keď už je naklonovaný v `~/lrs_ws/src` kvôli Zadaniu 1; sú to dva nezávislé priečinky)
 
 ```bash
 source /opt/ros/$ROS_DISTRO/setup.bash
