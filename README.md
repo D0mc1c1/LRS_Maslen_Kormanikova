@@ -10,6 +10,18 @@ Repozitár je rozdelený do dvoch hlavných modulov:
 - `lrs_planning` – plánovanie a mapové operácie,
 - `lrs_control` – správa misií, stavový automat, MAVROS integrácia, outdoor/internetčná logika.
 
+### Zadania v repozitári
+
+Obe zadania sú vo vetve `devel`, každé vo vlastnom workspace, a builduju sa oddelene:
+
+| Zadanie | Priečinok | Balíky | Build |
+|---|---|---|---|
+| 1 – plánovanie a misie | `src/` | `lrs_planning`, `lrs_control` | [Build projektu](#build-projektu) |
+| 2 – find-and-follow | `lrs_a2_ws/` | `lrs_bringup`, `lrs_vision`, `lrs_follow` | [Build projektu A2](#build-projektu-a2) |
+
+Mená balíkov sa neopakujú a `lrs_a2_ws/` obsahuje súbor `COLCON_IGNORE`, takže build Zadania 1
+do Zadania 2 nevojde a naopak. Zadanie 2 nepotrebuje nič zo Zadania 1.
+
 ---
 
 ## Obsah
@@ -133,6 +145,9 @@ cd ~/lrs_ws
 colcon build --symlink-install
 source install/setup.bash
 ```
+
+Zbuildujú sa len balíky Zadania 1 (`lrs_planning`, `lrs_control`). Workspace Zadania 2 (`lrs_a2_ws`)
+colcon preskočí kvôli súboru `COLCON_IGNORE`.
 
 ## A1.1 – plánovač
 - spustíme plánovač a pracujeme s mapou v PCD formáte
@@ -320,10 +335,10 @@ Druhé zadanie rozširuje riadiaci uzol zo Zadania 1. Dva drony v Gazebe naraz h
 - prepočítať detekciu na polohu roveru vo svete,
 - sledovať náhodne sa pohybujúci rover, po strate ho znova nájsť a nikdy nepristáť.
 
-Zadanie 2 má vlastný workspace `lrs_a2_ws` s tromi balíkmi:
+Zadanie 2 má vlastný workspace `lrs_a2_ws`, oddelený od Zadania 1, s tromi balíkmi:
 - `lrs_bringup` – spúšťanie oboch dronov, launch misie, kontrolné a testovacie skripty,
 - `lrs_vision` – ArUco detektor a výpočet polohy značky vo svete,
-- `lrs_control` – stavový automat misie `follow_mission` (hľadanie, sledovanie, abort).
+- `lrs_follow` – stavový automat misie `follow_mission` (hľadanie, sledovanie, abort). Vychádza z `lrs_control` zo Zadania 1, ale má vlastné meno, aby sa balíky oboch zadaní nebili.
 
 Podrobná dokumentácia: [`docs/zadanie2/zadanie2.pdf`](docs/zadanie2/zadanie2.pdf).
 
@@ -349,7 +364,7 @@ Zadanie je rozdelené na štyri časti, ktoré na seba nadväzujú:
 3.  prepočet detekcie na polohu vo svete
 4.  sledovanie roveru a cyklus strata/nájdenie
 
-Prácu sme rozdelili podľa vrstiev systému: **spúšťanie a videnie** (`lrs_bringup`, `lrs_vision`) a **riadenie** (`lrs_control`). Obe vrstvy spája jediné rozhranie, téma `/drone_N/target/pose`.
+Prácu sme rozdelili podľa vrstiev systému: **spúšťanie a videnie** (`lrs_bringup`, `lrs_vision`) a **riadenie** (`lrs_follow`). Obe vrstvy spája jediné rozhranie, téma `/drone_N/target/pose`.
 
 ---
 
@@ -362,7 +377,9 @@ LRS_Maslen_Kormanikova/
 │   └── zadanie2/
 │       ├── zadanie2.tex
 │       └── zadanie2.pdf
-└── lrs_a2_ws/
+├── src/                       (Zadanie 1)
+└── lrs_a2_ws/                 (Zadanie 2)
+    ├── COLCON_IGNORE          (build Zadania 1 sem nevojde)
     ├── README.md
     └── src/
         ├── lrs_bringup/
@@ -395,26 +412,26 @@ LRS_Maslen_Kormanikova/
         │   ├── CMakeLists.txt
         │   └── package.xml
         │
-        ├── lrs_control/
-        │   ├── config/
-        │   │   └── follow.yaml
-        │   ├── include/
-        │   │   └── lrs_control/
-        │   │       ├── follow_executor.hpp
-        │   │       ├── search_pattern.hpp
-        │   │       └── target_tracker.hpp
-        │   ├── src/
-        │   │   ├── follow_mission_node.cpp
-        │   │   ├── follow_executor.cpp
-        │   │   ├── fake_target_node.cpp
-        │   │   └── mavros_vehicle.cpp
-        │   ├── test/
-        │   │   ├── follow_sim.cpp
-        │   │   └── sim_vehicle.hpp
-        │   ├── CMakeLists.txt
-        │   └── package.xml
-        │
-        └── lrs_planning/          (plánovač zo Zadania 1)
+        └── lrs_follow/
+            ├── config/
+            │   └── follow.yaml
+            ├── include/
+            │   └── lrs_follow/
+            │       ├── follow_executor.hpp
+            │       ├── search_pattern.hpp
+            │       ├── target_tracker.hpp
+            │       ├── mavros_vehicle.hpp
+            │       └── vehicle.hpp, geometry.hpp, geo.hpp, trajectory.hpp
+            ├── src/
+            │   ├── follow_mission_node.cpp
+            │   ├── follow_executor.cpp
+            │   ├── fake_target_node.cpp
+            │   └── mavros_vehicle.cpp
+            ├── test/
+            │   ├── follow_sim.cpp
+            │   └── sim_vehicle.hpp
+            ├── CMakeLists.txt
+            └── package.xml
 ```
 
 ---
@@ -446,22 +463,24 @@ flowchart LR
 
 ## Build projektu A2
 
-- naklonujeme repozitár z vetvy `z2_final`
+- naklonujeme repozitár z vetvy `devel` (ak už je naklonovaný kvôli Zadaniu 1, stačí `git pull` a pokračovať ďalším krokom s jeho cestou)
 
 ```bash
 source /opt/ros/$ROS_DISTRO/setup.bash
 cd ~
-git clone -b z2_final https://github.com/D0mc1c1/LRS_Maslen_Kormanikova.git
+git clone -b devel https://github.com/D0mc1c1/LRS_Maslen_Kormanikova.git
 ```
 
-- zbuildíme workspace Zadania 2
+- zbuildíme **len** workspace Zadania 2, `--base-paths src` je povinné (kvôli `COLCON_IGNORE` by samotné `colcon build` nenašlo nič)
 
 ```bash
 source /opt/ros/$ROS_DISTRO/setup.bash
 cd ~/LRS_Maslen_Kormanikova/lrs_a2_ws
-colcon build --symlink-install
+colcon build --symlink-install --base-paths src
 source install/setup.bash
 ```
+
+- v každom novom termináli pre Zadanie 2 urobíme `source ~/LRS_Maslen_Kormanikova/lrs_a2_ws/install/setup.bash` (Zadanie 1 netreba sourcovať; ak je sourcované, nevadí, mená balíkov sa nebijú)
 
 Potrebné: ROS 2 Jazzy, MAVROS, `ros_gz_bridge`, `cv_bridge`, OpenCV s ArUco, `tmux`, ArduPilot v `~/ardupilot` a repozitár predmetu [LRS-URK](https://github.com/KocurMaros/LRS-URK) v `~/LRS-URK`.
 
@@ -523,7 +542,7 @@ Alfa-beta filter odhaduje polohu a rýchlosť roveru, dron sa drží 6 m nad ní
 ~/LRS-URK/scripts/randomize_rovers.py --seed 42                           # náhodný pohyb roverov
 ros2 service call /drone_1/follow_mission/abort std_srvs/srv/Trigger      # abort -> LOITER
 ros2 run lrs_bringup run_follow_test.sh --slow 42 7 123                   # automatický test so seedmi
-ros2 run lrs_control follow_sim gazebo                                    # offline test automatu
+ros2 run lrs_follow follow_sim gazebo                                     # offline test automatu
 ```
 
 - `run_follow_test.sh`: rosbag, randomizér, misia 300 s, pristátie po skončení misie a vyhodnotenie (`TRACK`, strata → nájdenie, ABORT), výsledky v `~/lrs_tests/seed<N>_<čas>/`

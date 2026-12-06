@@ -29,7 +29,7 @@ def _truthy(value):
 
 def _nodes(context):
     follow_cfg = os.path.join(
-        get_package_share_directory('lrs_control'), 'config', 'follow.yaml')
+        get_package_share_directory('lrs_follow'), 'config', 'follow.yaml')
     vision_cfg = os.path.join(
         get_package_share_directory('lrs_vision'), 'config', 'vision.yaml')
 
@@ -58,14 +58,14 @@ def _nodes(context):
     for n in drones:
         ns = f'drone_{n}'
         nodes.append(Node(
-            package='lrs_control', executable='follow_mission', name='follow_mission',
+            package='lrs_follow', executable='follow_mission', name='follow_mission',
             namespace=ns, output='screen',
             parameters=[follow_cfg, {'sysid': n, 'search_alt': SEARCH_ALT[n]}, follow_over],
         ))
         if fake:
             # fake_target si pri starte zapamata zem a polohu drona -> spustat na zemi
             nodes.append(Node(
-                package='lrs_control', executable='fake_target', name='fake_target',
+                package='lrs_follow', executable='fake_target', name='fake_target',
                 namespace=ns, output='screen',
             ))
         else:

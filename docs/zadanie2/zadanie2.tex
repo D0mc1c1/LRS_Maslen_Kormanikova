@@ -1,0 +1,571 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+% shorthands=off: slovensky babel inak meni znaky ako - a TikZ potom nevie citat yshift=-1.5mm
+\IfFileExists{slovak.ldf}{\usepackage[shorthands=off,slovak]{babel}}{\usepackage[english]{babel}}
+\usepackage{lmodern}
+\usepackage[margin=2.3cm]{geometry}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds,calc,babel}
+\usepackage{enumitem}
+\usepackage{float}
+\usepackage{caption}
+\usepackage[hidelinks]{hyperref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\sloppy
+
+% kod v texte (podciarkovniky bez escapovania)
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+
+\definecolor{codebg}{RGB}{246,246,246}
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{black!15},
+  columns=fullflexible, keepspaces=true,
+  breaklines=true, showstringspaces=false,
+  aboveskip=6pt, belowskip=6pt,
+  literate={á}{{\'a}}1 {é}{{\'e}}1 {í}{{\'i}}1 {ó}{{\'o}}1 {ú}{{\'u}}1 {ý}{{\'y}}1
+           {č}{{\v{c}}}1 {ď}{{\v{d}}}1 {ľ}{{\v{l}}}1 {ň}{{\v{n}}}1 {š}{{\v{s}}}1
+           {ť}{{\v{t}}}1 {ž}{{\v{z}}}1 {ä}{{\"a}}1 {ô}{{\^o}}1 {§}{{\S}}1
+           {Á}{{\'A}}1 {Č}{{\v{C}}}1 {Š}{{\v{S}}}1 {Ž}{{\v{Z}}}1
+}
+
+\tikzset{
+  box/.style={draw, rounded corners=3pt, minimum height=9mm, inner sep=4pt,
+              align=center, font=\small},
+  mine/.style={box, fill=blue!8, draw=blue!60!black},
+  his/.style={box, fill=orange!12, draw=orange!70!black},
+  given/.style={box, fill=black!4, draw=black!50},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, draw=black!70},
+  lbl/.style={font=\scriptsize, text=black!75, align=center},
+  state/.style={draw, rounded corners=8pt, minimum width=22mm, minimum height=8mm,
+                font=\small\ttfamily, fill=black!3},
+}
+
+\title{LRS Zadanie 2 -- dokumentácia\\[2pt]\large Find-and-follow: nájdi a sleduj rover}
+\author{}
+\date{\vspace{-8mm}}
+
+\begin{document}
+\maketitle
+
+% =====================================================================
+\section{Prehľad riešenia}
+% =====================================================================
+
+Dva drony v Gazebe naraz hľadajú a potom sledujú každý svoj pohybujúci sa rover len
+pomocou spodnej kamery. Rover nesie ArUco značku (\code{DICT_4X4_50}), ktorej ID sa
+rovná \code{SYSID_THISMAV} drona. Riešenie rozširuje riadiaci uzol zo Zadania~1
+(rovnaké rozhranie \code{Vehicle}, rovnaký \code{MultiThreadedExecutor}
+s oddelenými skupinami callbackov) a beží v dvoch nezávislých inštanciách
+v namespace \code{/drone_1} a \code{/drone_2}. Kód je v repozitári
+\code{D0mc1c1/LRS_Maslen_Kormanikova} vo vetve \code{devel}. Zadanie 2 má vlastný workspace \code{lrs_a2_ws}, oddelený od
+Zadania 1. Riadenie je v balíku \code{lrs_follow}, ktorý vychádza z \code{lrs_control}
+zo Zadania 1, ale má vlastné meno, takže sa oba workspace dajú zbuildovať aj použiť na
+jednom počítači bez konfliktu mien balíkov.
+
+Prácu sme rozdelili podľa vrstiev systému, nie podľa bodov zadania. Body zadania na seba
+nadväzujú (každý sa počíta, len ak fungujú predchádzajúce), takže rozdelenie po bodoch by
+nechávalo jednu časť čakať na druhú. Vrstvy sa dali vyvíjať súbežne a spája ich jediné
+rozhranie, téma \code{/drone_N/target/pose}, na ktorej sme sa dohodli na začiatku.
+
+\begin{itemize}
+  \item \textbf{Spúšťanie a videnie} (\code{lrs_bringup}, \code{lrs_vision}):
+        dva SITL, dva MAVROS, bridge kamier, ArUco detektor, výpočet polohy roveru vo svete
+        a jej overenie, testovacie skripty. Pokrýva §1 a §3 a detekčnú časť §2.
+  \item \textbf{Riadenie} (\code{lrs_follow}): stavový automat misie, vzlet,
+        vyhľadávací vzor, potvrdenie cieľa, filter a sledovanie, strata a nové hľadanie,
+        abort, offline simulátor. Pokrýva hľadanie v §2 a §4.
+\end{itemize}
+
+Kým videnie nebolo hotové, riadenie sa testovalo s falošným roverom (\code{fake_target}),
+a videnie sa overovalo offline testom a proti skutočnej polohe z Gazeba. Obe časti sme
+spojili cez launch súbor \code{follow.launch.py} a §4 sme ladili spoločne v Gazebe.
+Prehľad programov je v tabuľke~\ref{tab:programy}.
+
+\begin{table}[htbp]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l l X@{}}
+\toprule
+Program / súbor & Balík & Účel \\
+\midrule
+\code{sitl_2x.sh} & \code{lrs_bringup} & §1: dva ArduPilot SITL v \code{tmux} \\
+\code{bringup.launch.py} & \code{lrs_bringup} & §1: 2$\times$ MAVROS, bridge kamier, voliteľne skutočné polohy roverov \\
+\code{check_bringup.sh} & \code{lrs_bringup} & §1: kontrola, že dáta oboch dronov naozaj tečú \\
+\code{aruco_detector} & \code{lrs_vision} & §2, §3: detekcia značky, filter ID, poloha roveru v ENU \\
+\code{marker_pose_test} & \code{lrs_vision} & §3: offline test výpočtu polohy \\
+\code{follow_mission} & \code{lrs_follow} & §2, §4: stavový automat misie jedného drona \\
+\code{follow.launch.py} & \code{lrs_bringup} & §2, §4: misia pre oba drony (detektor + \code{follow_mission}) \\
+\code{fake_target} & \code{lrs_follow} & falošný rover na vývoj riadenia bez videnia \\
+\code{follow_sim} & \code{lrs_follow} & offline test automatu, 9 scenárov \\
+\code{verify_pose.py} & \code{lrs_bringup} & §3: porovnanie odhadu so skutočnou polohou z Gazeba \\
+\code{run_follow_test.sh}, \code{analyze_follow_log.py} & \code{lrs_bringup} & §4: test so seedmi randomizéra a vyhodnotenie logu \\
+\code{record.sh} & \code{lrs_bringup} & rosbag oboch dronov \\
+\bottomrule
+\end{tabularx}
+\caption{Programy riešenia.}\label{tab:programy}
+\end{table}
+
+% =====================================================================
+\section{Diagramy riešenia}
+% =====================================================================
+
+\subsection*{Tok dát pre jeden dron}
+
+\begin{figure}[H]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[every node/.append style={minimum width=30mm}]
+  \node[given] (gz)  at (0,0)       {Gazebo\\(fyzika, kamera)};
+  \node[mine]  (br)  at (54mm,0)    {\texttt{ros\_gz\_bridge}};
+  \node[mine]  (det) at (108mm,0)   {\texttt{aruco\_detector}\\ \scriptsize vnímanie};
+  \node[given] (sitl) at (0,-30mm)  {ArduPilot SITL\\ \scriptsize\texttt{-{}-instance N-1}};
+  \node[given] (mav) at (54mm,-30mm){MAVROS\\ \scriptsize\texttt{/drone\_N/mavros}};
+  \node[his]   (fm)  at (108mm,-30mm){\texttt{follow\_mission}\\ \scriptsize rozhodovanie + riadenie};
+
+  \draw[arr] (gz) -- node[lbl, above=1pt]{obraz} (br);
+  \draw[arr] (br) -- node[lbl, above=1pt]{\texttt{image\_raw},\\\texttt{camera\_info}} (det);
+  \draw[arr] (gz) -- node[lbl, left=2pt]{FDM\\9002 / 9012} (sitl);
+  \draw[arr] (sitl) -- node[lbl, below=1pt]{MAVLink\\14550 / 14560} (mav);
+  \draw[arr] (mav.north east) -- node[lbl, above left=-1pt and 0pt, pos=0.45]{poloha drona} (det.south west);
+  \draw[arr] (det) -- node[lbl, right=2pt]{\texttt{target/pose}\\(lokálne ENU)} (fm);
+  \draw[arr] ([yshift=2mm]mav.east) -- node[lbl, above=0pt]{stav, poloha} ([yshift=2mm]fm.west);
+  \draw[arr] ([yshift=-2mm]fm.west) -- node[lbl, below=0pt]{setpointy, služby} ([yshift=-2mm]mav.east);
+
+  \node[mine, minimum width=5mm, minimum height=4mm] (k1) at (18mm,-50mm) {};
+  \node[right=1mm of k1, font=\scriptsize, minimum width=0pt] (t1) {spúšťanie a videnie};
+  \node[his, minimum width=5mm, minimum height=4mm, right=8mm of t1] (k2) {};
+  \node[right=1mm of k2, font=\scriptsize, minimum width=0pt] (t2) {riadenie};
+  \node[given, minimum width=5mm, minimum height=4mm, right=8mm of t2] (k3) {};
+  \node[right=1mm of k3, font=\scriptsize, minimum width=0pt] {dané v zadaní (len spustiť)};
+\end{tikzpicture}%
+}
+\caption{Vnímanie $\rightarrow$ rozhodovanie $\rightarrow$ riadenie pre \texttt{drone\_N}.
+Druhý dron je identický, líši sa len namespace, portami a \texttt{marker\_id}.}
+\end{figure}
+
+Jediné miesto, kde sa videnie a riadenie stretávajú, je téma \code{/drone_N/target/pose}
+(\code{geometry_msgs/PoseStamped}, \code{frame_id: map}, lokálne ENU drona). Detektor
+ju publikuje len pri platnej detekcii vlastnej značky. Riadenie pozná len túto tému, a preto
+sa automat dal vyvíjať a testovať s uzlom \code{fake_target} skôr, ako bol detektor
+hotový.
+
+\subsection*{Stavový automat \code{follow_mission}}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}
+  \node[state] (wc) at (0,0)      {WAIT\_CONN};
+  \node[state] (sm) at (38mm,0)   {SET\_MODE};
+  \node[state] (ar) at (76mm,0)   {ARM};
+  \node[state] (to) at (114mm,0)  {TAKEOFF};
+  \node[state, fill=blue!6]   (se) at (114mm,-26mm) {SEARCH};
+  \node[state, fill=orange!10] (tr) at (38mm,-26mm)  {TRACK};
+  \node[state, fill=red!8]    (ab) at (76mm,-62mm)  {ABORT};
+
+  \draw[arr] (wc) -- node[lbl, above=1pt]{spojenie} (sm);
+  \draw[arr] (sm) -- node[lbl, above=1pt]{GUIDED} (ar);
+  \draw[arr] (ar) -- node[lbl, above=1pt]{armed} (to);
+  \draw[arr] (to) -- node[lbl, right=2pt]{výška\\hľadania} (se);
+  \draw[arr] ([yshift=1.5mm]se.west) -- node[lbl, above=1pt]{3 detekcie vlastnej značky za 1 s} ([yshift=1.5mm]tr.east);
+  \draw[arr] ([yshift=-1.5mm]tr.east) -- node[lbl, below=1pt]{\texttt{lost\_timeout} bez detekcie\\$\rightarrow$ nový vzor od aktuálnej polohy} ([yshift=-1.5mm]se.west);
+  \node[draw=red!60!black, dashed, rounded corners=6pt, inner sep=4mm, fit=(wc) (to) (se) (tr), yshift=-3mm, minimum height=50mm] (all) {};
+  \draw[arr, dashed, draw=red!60!black] (all.south -| ab) -- node[lbl, right=2pt]{z ľubovoľného stavu} (ab);
+  \node[lbl, below=2pt of ab]{služba \texttt{\textasciitilde/abort} $\rightarrow$ LOITER, ďalej riadi ArduPilot;\\chyba, strata spojenia alebo zásah pilota $\rightarrow$ prestane riadiť, nič neprikazuje.\\Pristátie (LAND) misia nemá.};
+\end{tikzpicture}
+\caption{Automat jedného drona. Krok beží 20$\times$ za sekundu v časovači \texttt{control\_group}.}
+\end{figure}
+
+\subsection*{Uzly a skupiny callbackov}
+
+Oba uzly používajú \code{MultiThreadedExecutor} a pomalú prácu majú v samostatnej skupine,
+aby neblokovala posielanie setpointov.
+
+\begin{itemize}
+  \item \code{aruco_detector}: \code{image_group} spracúva snímky (ArUco a \code{solvePnP},
+        6--8\,ms na snímku), \code{sensor_group} prijíma polohu drona a \code{camera_info}.
+        Spoločné dáta chráni mutex. Odber obrazu má \code{KeepLast(1)}, takže pri pomalom
+        spracovaní sa staré snímky zahodia a nehromadia.
+  \item \code{follow_mission}: \code{control_group} má časovač 20\,Hz a službu
+        \code{~/abort}, takže abort nikdy nebeží súčasne s krokom automatu. \code{target_group}
+        prijíma detekcie a skupina zo Zadania~1 obsluhuje odbery MAVROS a asynchrónne
+        odpovede služieb.
+\end{itemize}
+
+% =====================================================================
+\section{§1 Dve vozidlá prepojené do ROS 2}
+% =====================================================================
+
+Celý bring-up sú tri príkazy a kontrola. Ručne spúšťané príkazy sme nahradili skriptom
+a launch súborom.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+ & \code{drone_1} & \code{drone_2} \\
+\midrule
+SITL & \texttt{-{}-instance 0 -{}-sysid 1} & \texttt{-{}-instance 1 -{}-sysid 2} \\
+FDM port (Gazebo $\leftrightarrow$ SITL) & 9002 & 9012 \\
+MAVLink $\rightarrow$ MAVROS & UDP 14550 & UDP 14560 \\
+domovská poloha \code{-l} & 48.15135451, 17.07361560 & 48.15135451, 17.07388440 \\
+poloha v Gazebe & $(-10,-10)$ & $(10,-10)$ \\
+MAVROS témy & \code{/drone_1/mavros/...} & \code{/drone_2/mavros/...} \\
+kamera & \code{/drone_1/down_camera/...} & \code{/drone_2/down_camera/...} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Dva SITL (\code{sitl_2x.sh}).} Skript najprv raz zbuilduje ArduCopter
+a potom spustí oba SITL s \texttt{-{}-no-rebuild}. Dva súbežné buildy by sa bili o spoločný
+adresár \code{ardupilot/build}. Každý SITL beží vo vlastnom okne \code{tmux}, pretože
+MAVProxy potrebuje terminál a na pozadí bez TTY hneď skončí. Každý SITL má vlastný pracovný
+adresár (\code{/tmp/ardupilot-droneN}) a domovskú polohu presne tam, kde dron vo svete stojí.
+
+Pridali sme \texttt{-{}-streamrate=20} pre MAVProxy. Predvolené 4\,Hz sú 4\,Hz simulačného času
+a naša simulácia beží asi štyrikrát pomalšie ako reálny čas (RTF $\approx$ 0.25, kamera
+dáva 5--7 snímok za sekundu namiesto 30). Poloha z MAVROS potom chodila len 1$\times$ za
+sekundu. Riadenie videlo výšku so sekundovým oneskorením a vzlet končil falošným ABORT,
+detektor zase zahadzoval snímky so starou polohou. S 20\,Hz chodí poloha asi 5$\times$ za
+sekundu reálneho času.
+
+\paragraph{MAVROS a kamery (\code{bringup.launch.py}).} Launch spustí dva uzly
+\code{mavros_node} s \code{fcu_url} \code{udp://0.0.0.0:14550@} (resp.\ 14560)
+a \code{tgt_system} 1 (resp.\ 2) a jeden \code{ros_gz_bridge} so štyrmi témami:
+\code{image_raw} a \code{camera_info} pre každú kameru (smer GZ$\rightarrow$ROS). Názov
+\code{camera_info} sme overili na bežiacom svete cez \code{gz topic -l}. Gazebo ho publikuje
+sám vedľa \code{image_raw}.
+
+Na dvoch našich počítačoch sa MAVROS správal rôzne. S namespace \code{drone_N/mavros} mal
+jeden témy \code{/drone_N/mavros/state} a druhý \code{/drone_N/mavros/mavros/state}, lebo
+novšia verzia si sama pridá uzol \code{mavros}. Launch preto má argument
+\code{mavros_ns:=mavros|drone} (alebo premennú \code{LRS_MAVROS_NS}).
+\code{check_bringup.sh} zdvojené témy rozpozná a povie, ktorú hodnotu treba.
+
+\paragraph{Overenie (\code{check_bringup.sh}).} Zadanie upozorňuje, že téma v
+\code{ros2 topic list} ešte neznamená, že niekto publikuje. Skript preto pre každý dron
+kontroluje \code{Publisher count} v \texttt{ros2 topic info -{}-verbose} pre
+\code{mavros/state}, \code{mavros/local_position/pose}, \code{image_raw}
+a \code{camera_info}. Ďalej overí \code{connected: true}, frekvenciu polohy z MAVROS
+(aspoň 3\,Hz) a frekvenciu obrazu a vypíše \code{fx} a šírku z \code{camera_info}.
+Výsledok: 16$\times$ PASS, \code{fx} = 554.38, 640\,px.
+
+
+% =====================================================================
+\section{§2 Hľadanie a identifikácia značky}
+% =====================================================================
+
+\subsection{Detektor (\code{aruco_detector})}
+
+Detektor prevedie obraz cez \code{cv_bridge} do \code{mono8}, nájde značky
+\code{DICT_4X4_50} a pre každú porovná ID s parametrom \code{marker_id}, ktorý launch
+nastaví na $N$ (rovné \code{SYSID_THISMAV}). Funguje s OpenCV 4.6 (contrib
+\code{cv::aruco::detectMarkers}) aj 4.7+ (\code{cv::aruco::ArucoDetector}). Verziu vyberie
+prekladač podľa \code{CV_VERSION}.
+
+\begin{itemize}
+  \item \textbf{Vlastná značka:} vypočíta polohu (§3) a publikuje \code{target/pose}.
+  \item \textbf{Cudzia značka:} nič nepublikuje, len zaloguje
+        \code{ignorujem cudziu znacku id 2 (moja je 1)}. V teste so seedom 42 sa to
+        stalo 9-krát a dron cudzí rover nikdy nesledoval.
+  \item \textbf{Neplatná poloha (NaN):} v Gazebe \code{SOLVEPNP_IPPE_SQUARE} občas
+        vrátil polohu NaN a zároveň hlásil úspech, a to práve vtedy, keď bola značka presne
+        rovnobežná s obrazom (dron priamo nad roverom). Pôvodná kontrola
+        \code{tvec[2] <= 0} ju pustila ďalej, lebo porovnanie s NaN je vždy nepravdivé,
+        a jedna NaN detekcia natrvalo pokazila filter v riadení. Výpočet teraz pri NaN
+        zopakuje \code{solvePnP} metódou \code{SOLVEPNP_ITERATIVE} a výsledok, ktorý nie je
+        konečné číslo alebo je za kamerou, zahodí. \code{follow_mission} NaN detekcie
+        zahadzuje aj na svojej strane, takže chyba v jednej vrstve nepokazí druhú.
+  \item Každých 10\,s vypíše štatistiku: počet snímok a frekvenciu, počet vlastných
+        a cudzích detekcií, čas spracovania a posun z oneskorenia (§4).
+  \item S \code{debug:=true} publikuje obraz \code{~/debug}: vlastná značka v zelenom
+        rámčeku s ID a vzdialenosťou, cudzia v červenom, krížik v strede obrazu.
+\end{itemize}
+
+Čas v \code{target/pose} je čas prijatia snímky v hodinách uzla, nie simulačný čas zo
+snímky. \code{follow_mission} z neho počíta potvrdenie aj \code{lost_timeout} a bez
+\code{/clock} a \code{use_sim_time} by tieto dva časy neboli porovnateľné.
+
+\subsection{Vyhľadávací vzor (\code{follow_mission}, SEARCH)}
+
+Dron nepozná polohu roveru. Po vzlete letí po \textbf{rozširujúcom sa štvorci} so stredom
+v mieste, kde vzlietol: ramená $d, d, 2d, 2d, 3d, \dots$ v smeroch $+x, +y, -x, -y$, až po
+\code{search_max_radius} = 25\,m. Rozostup pásov je menší rozmer záberu kamery zmenšený
+o prekrytie:
+\[
+  w = 2h\tan\frac{\mathrm{HFOV}}{2}, \qquad
+  d = \min(w,\; 0.75\,w)\,(1 - \text{overlap}).
+\]
+Pre $h = 10$\,m je záber $11.5 \times 8.7$\,m a $d = 6.1$\,m, pre drone\_2
+v 12\,m je $d = 7.3$\,m (presne tieto hodnoty sú aj v logu). Drony hľadajú v rôznych
+výškach (10 a 12\,m), aby sa ich vzory nikdy nestretli v rovnakej výške.
+
+Setpoint sa po ramene posúva s obmedzenou rýchlosťou (1.5\,m/s) a zrýchlením
+(0.8\,m/s$^2$) a rýchlosť ide do ArduPilota ako feedforward. Pomalší let znižuje
+rozmazanie a hlavne chybu z oneskorenia spracovania.
+
+\textbf{Potvrdenie cieľa:} do sledovania dron prejde až po 3 detekciách vlastnej značky za
+posledných 1\,s. Jedna falošná detekcia sledovanie nespustí (scenár \code{confirm}
+v \code{follow_sim}).
+
+
+% =====================================================================
+\section{§3 Z detekcie na polohu vo svete}
+% =====================================================================
+
+Výpočet je v hlavičke \code{marker_pose.hpp} bez závislosti od ROS, aby sa dal testovať
+offline. Reťazec:
+\[
+  \text{rohy [px]} \xrightarrow{\texttt{solvePnP}} \mathbf{p}_{\text{opt}}
+  \xrightarrow{R_{bo},\,\mathbf{t}_{bc}} \mathbf{p}_{\text{telo}}
+  \xrightarrow{R(q),\,\mathbf{p}_{\text{dron}}} \mathbf{p}_{\text{ENU}}
+\]
+
+\subsection{Intrinziky}
+
+Matica $K$ sa berie z \code{camera_info} (nie natvrdo):
+$f_x = f_y = 554.38$\,px, $c_x = 320$, $c_y = 240$, bez skreslenia. Hodnota sedí s
+výpočtom zo SDF: $f_x = 320 / \tan(1.047/2) = 554.38$\,px.
+
+\subsection{Poloha značky voči kamere}
+
+\code{estimatePoseSingleMarkers} je v novších OpenCV odstránená, preto používame
+\code{cv::solvePnP} s metódou \code{SOLVEPNP_IPPE_SQUARE}, určenou pre štvorec
+so známou stranou. Body objektu sú $(\pm s/2, \pm s/2, 0)$ v poradí rohov z ArUco.
+Výsledok je stred značky $\mathbf{p}_{\text{opt}}$ v optickom rámci kamery
+(REP-103: $x$ vpravo v obraze, $y$ dole, $z$ smer pohľadu).
+
+\subsection{Veľkosť značky}
+
+Rover nesie dosku $0.85 \times 0.85$\,m, ale \code{detectMarkers} vracia rohy
+\emph{čierneho štvorca}, nie dosky. Textúra má 1066\,px, z toho čierny štvorec 800\,px
+a biely okraj 133\,px na každej strane:
+\[
+  s = 0.85 \cdot \frac{800}{1066} = 0.638\ \text{m}.
+\]
+Zlá veľkosť potichu preškáluje každú vzdialenosť. Offline test to ukazuje: pre značku
+9.68\,m pod kamerou vyjde vzdialenosť 9.68\,m s $s = 0.638$, ale 12.9\,m s $s = 0.85$
+a 15.2\,m s $s = 1.0$.
+
+\subsection{Montáž kamery (extrinziky)}
+
+Kamera je v SDF 3\,cm pod telom so sklonom \code{pitch} $= +90^\circ$. Kamera v Gazebe
+pozerá pozdĺž svojej osi $+x$, $y$ doľava a $z$ hore. Optický rámec z nej je
+$x_o = -y_c$, $y_o = -z_c$, $z_o = x_c$. Spolu s natočením montáže:
+\[
+  R_{bo} = R_y(90^\circ)\,R_{co} =
+  \begin{pmatrix} 0 & -1 & 0\\ -1 & 0 & 0\\ 0 & 0 & -1 \end{pmatrix},
+  \qquad
+  \mathbf{p}_{\text{telo}} = R_{bo}\,\mathbf{p}_{\text{opt}} + (0,0,-0.03)^T .
+\]
+Teda \emph{hore v obraze = dopredu drona} a \emph{vpravo v obraze = vpravo od drona}
+($-y$ v tele FLU). Montáž sa zadáva ako \code{<pose>} v SDF (\code{cam_xyz},
+\code{cam_rpy_deg} vo \code{vision.yaml}) a $R_{bo}$ sa z nej počíta, takže iná montáž
+nevyžaduje zmenu kódu. Detektor maticu pri štarte vypíše.
+
+\subsection{Do lokálneho ENU}
+
+$\mathbf{p}_{\text{ENU}} = \mathbf{p}_{\text{dron}} + R(q)\,\mathbf{p}_{\text{telo}}$,
+kde poloha a kvaternión sú z \code{mavros/local_position/pose} (telo FLU, ENU).
+Používame celé natočenie, nielen yaw, takže náklon drona pri manévri sa započíta.
+Snímka sa preskočí, ak je poloha staršia ako \code{pose_max_age}
+(0.5\,s, pri pomalej simulácii 1.5\,s).
+
+\subsection{Overenie}
+
+\paragraph{Offline (\code{marker_pose_test}).} Test vyrobí rohy značky vlastným
+jednoduchým modelom kamery (nezávislým od testovaných funkcií) zo známej polohy drona
+a roveru, pridá šum 0.5\,px a overí, že reťazec vráti rover na správne miesto: osi kamery,
+vzdialenosť 9.68\,m, štyri situácie s natočeným dronom v 4--10\,m, vplyv veľkosti značky
+a neplatné vstupy. Všetko PASS, chyba polohy do 0.25\,m. Tú istú matematiku sme overili
+aj v Pythone s OpenCV na vykreslenej značke s bielym okrajom (vodorovná chyba do 6\,cm).
+
+\paragraph{V Gazebe -- výška nad roverom.} Keď je značka v tele bližšie ako 0.3\,m
+v $x$ aj $y$, detektor zaloguje \code{NAD ROVEROM}: vzdialenosť kamera--značka má byť
+výška drona $- 0.03 - 0.32$\,m. Pri výške 6.00\,m sme namerali 5.75--5.85\,m pri
+očakávaných 5.65\,m, teda o 0.15\,m (2.7\,\%) viac. Odhad výšky značky vychádza
+0.11--0.22\,m namiesto 0.32\,m. Rozdiel je malý a do vodorovnej polohy, ktorú riadenie
+používa, sa takmer neprenesie.
+
+\paragraph{V Gazebe -- skutočná poloha (\code{verify_pose.py}).} Gazebo publikuje
+skutočnú polohu roveru (\code{/model/aruco_rover_N/odometry}). Premosťujeme ju
+samostatným bridge (\code{truth:=true}), ktorý misia nepoužíva, len overovací skript.
+Prevod z Gazeba do lokálneho rámca drona je $x_{\text{lok}} = -y_{\text{gz}}$,
+$y_{\text{lok}} = x_{\text{gz}}$ (ArduPilot berie os $x$ Gazeba ako sever). Skript ho
+na štarte overí podľa polohy drona na zemi (\code{prevod sedi}). Počas sledovania porovná
+každú detekciu so skutočnou polohou a vypíše medián chyby, stály posun (montáž kamery)
+a pomer vzdialeností odhad/skutočnosť (veľkosť značky a intrinziky).
+
+Pri oboch dronoch prevod rámcov sedel a medián chyby polohy bol menší ako veľkosť
+značky (0.638\,m), takže kritérium §3 je splnené (\code{PASS}).
+
+
+% =====================================================================
+\section{§4 Sledovanie a cyklus strata/nájdenie}
+% =====================================================================
+
+\subsection{Filter a sledovanie (\code{follow_mission}, TRACK)}
+
+Detekcie idú do \textbf{alfa-beta filtra} (\code{target_tracker.hpp}), ktorý odhaduje
+polohu a rýchlosť roveru v rovine:
+\[
+  \mathbf{x}_p = \mathbf{x} + \mathbf{v}\,\Delta t,\quad
+  \mathbf{r} = \mathbf{z} - \mathbf{x}_p,\quad
+  \mathbf{x} \leftarrow \mathbf{x}_p + \alpha\,\mathbf{r},\quad
+  \mathbf{v} \leftarrow \mathbf{v} + \frac{\beta}{\Delta t}\,\mathbf{r}.
+\]
+Zosilnenia $\alpha = 0.3$, $\beta = 0.02$ sú zadané pre detekcie 10\,Hz a pri inej
+frekvencii sa prepočítajú tak, aby filter za sekundu opravil rovnako. Detekcia ďalej ako
+\code{track_gate} = 3\,m od predikcie sa zahodí (falošná alebo cudzia). Po 5 zahodených
+za sebou sa filter resetuje. Odhad rýchlosti je obmedzený na 1.5\,m/s (rover ide najviac
+0.4\,m/s).
+
+V každom kroku (20\,Hz):
+\begin{enumerate}
+  \item cieľ = predikcia filtra o \code{track_lead} = 0.1\,s dopredu, vo výške
+        \code{follow_alt} = 6\,m,
+  \item setpoint sa k cieľu posúva najviac \code{track_max_speed} = 2\,m/s vodorovne
+        a 1\,m/s zvisle (bez skokov),
+  \item ako feedforward ide \emph{len odhadnutá rýchlosť roveru}.
+\end{enumerate}
+Pôvodne išla pri dobiehaní ako feedforward rýchlosť setpointu (až 2\,m/s). V Gazebe sa dron
+pri rozbehu prudko naklonil, kamera pevná na tele sa pozrela dozadu a rover nájdený na
+okraji obrazu vypadol zo záberu. Po zmene feedforwardu scenár \code{gazebo}
+v \code{follow_sim} (rover ako randomizér, náklon kamery) dáva odchýlku nad roverom RMS
+0.08\,m a náklon RMS 1.1$^\circ$.
+
+\subsection{Strata a nové hľadanie}
+
+Ak filter \code{lost_timeout} (1.5\,s, pri pomalej simulácii 3\,s) nedostal použiteľnú
+detekciu, dron cieľ stratil. Neletí na zastaranú poslednú polohu, ale vystúpi do výšky
+hľadania (väčší záber) a začne \emph{nový} rozširujúci sa štvorec od aktuálnej polohy,
+kde rover pravdepodobne je. Log obsahuje počet strát a čas do opätovného nájdenia
+(\code{znova najdeny po 5.4 s}).
+
+\subsection{Abort a bezpečnosť}
+
+Do stavu ABORT sa dá prejsť z každého stavu automatu:
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+Stav & Čo spôsobí ABORT \\
+\midrule
+\code{WAIT_CONNECTION} & dron je už armnutý pred štartom programu, služba \code{~/abort} \\
+\code{SET_MODE} & GUIDED sa nepodarí nastaviť, strata spojenia, \code{~/abort} \\
+\code{ARM} & arm sa nepodarí (prearm checky), strata spojenia, \code{~/abort} \\
+\code{TAKEOFF} & vzlet nedosiahne výšku včas, pilot zmení režim, strata spojenia, \code{~/abort} \\
+\code{SEARCH}, \code{TRACK} & pilot prevezme riadenie, strata spojenia, \code{~/abort} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{itemize}
+  \item Služba \code{/drone_N/follow_mission/abort} (\code{std_srvs/Trigger}) prepne dron
+        do \code{abort_mode} = \code{LOITER} (povolené aj \code{BRAKE}, \code{RTL}).
+        \code{LAND} uzol odmietne už pri štarte, v misii nie je stav pristátia.
+  \item Chyba pri štarte, strata spojenia (\code{mavros/state} alebo poloha neprišla) alebo
+        zmena režimu zvonka (pilot prevzal): uzol prestane posielať príkazy, nič
+        neprikazuje a nebojuje s pilotom.
+  \item Po potvrdení režimu ďalej riadi ArduPilot.
+\end{itemize}
+
+\subsection{Oneskorenie}
+
+Zadanie upozorňuje, že rýchly let a pomalé spracovanie dávajú systematickú chybu
+rýchlosť $\times$ oneskorenie v smere letu. Detektor ju meria: rýchlosť drona (z polohy
+MAVROS) $\times$ čas spracovania snímky. Pri spracovaní 6--8\,ms a rýchlosti do 1.8\,m/s
+vyšlo najviac 0.012\,m, teda zanedbateľne. Väčšiu časť oneskorenia tvorí prenos
+(bridge, MAVROS) a pomalá simulácia. Proti nej pomáha obmedzená rýchlosť pri hľadaní
+(1.5\,m/s) a sledovaní a filter s predikciou.
+
+\subsection{Test so seedmi}
+
+\code{run_follow_test.sh} pre každý seed počká, kým sú drony na zemi, spustí rosbag,
+\texttt{randomize\_rovers.py -{}-seed N} a misiu na 300\,s, potom zastaví rovery, oba drony
+pošle pristáť (až po skončení misie, misia sama nikdy nepristáva) a log vyhodnotí
+\code{analyze_follow_log.py}. Dron splní §4, keď aspoň raz sledoval, aspoň raz rover
+skutočne stratil a znova našiel a nemal ABORT.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{@{}l l c c c c@{}}
+\toprule
+seed & dron & TRACK & strata / nájdenie & čas v TRACK & výsledok \\
+\midrule
+42 & \code{drone_1} & 6$\times$ & 6 / 5 & 10\,\% & PASS \\
+42 & \code{drone_2} & 3$\times$ & 2 / 2 & 84\,\% & PASS \\
+\bottomrule
+\end{tabular}
+\caption{Seed 42 je beh pred úpravou feedforwardu. Čas v TRACK = podiel času po prvom
+nájdení.}
+\end{table}
+
+% =====================================================================
+\section{Parametre}
+% =====================================================================
+
+\begin{table}[H]
+\centering\small
+\begin{tabularx}{\linewidth}{@{}l r X@{}}
+\toprule
+Parameter & Predvolené & Význam \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{\code{follow_mission} (\code{lrs_follow/config/follow.yaml})}} \\
+\code{search_alt} & 10\,m & výška hľadania (drone\_2: 12\,m v launch súbore) \\
+\code{follow_alt} & 6\,m & \textbf{výška nad roverom pri sledovaní} \\
+\code{lost_timeout} & 1.5\,s & \textbf{bez detekcie dlhšie $\rightarrow$ strata, nové hľadanie} (slow: 3\,s) \\
+\code{confirm_count}, \code{confirm_window} & 3, 1\,s & potvrdenie cieľa \\
+\code{abort_mode} & LOITER & režim pri aborte (LOITER/BRAKE/RTL) \\
+\code{search_speed}, \code{search_accel} & 1.5\,m/s, 0.8\,m/s$^2$ & let po vzore \\
+\code{search_overlap}, \code{search_max_radius} & 0.3, 25\,m & prekrytie pásov, dosah vzoru \\
+\code{track_alpha}, \code{track_beta} & 0.3, 0.02 & zosilnenia filtra (pre 10\,Hz) \\
+\code{track_gate} & 3\,m & detekcia ďalej od predikcie sa zahodí \\
+\code{track_lead} & 0.1\,s & mieriť o tento čas dopredu \\
+\code{track_max_speed}, \code{track_max_vz} & 2, 1\,m/s & obmedzenie setpointu \\
+\code{takeoff_tol}, \code{takeoff_timeout} & 0.3\,m, 40\,s & vzlet (slow: 0.6\,m, 90\,s) \\
+\code{state_timeout}, \code{pose_timeout} & 3\,s, 1\,s & strata spojenia (slow: 8\,s, 2\,s) \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{\code{aruco_detector} (\code{lrs_vision/config/vision.yaml})}} \\
+\code{marker_id} & $N$ & ID vlastnej značky = \code{SYSID_THISMAV} (z launch) \\
+\code{marker_size} & 0.638\,m & strana čierneho štvorca \\
+\code{cam_xyz}, \code{cam_rpy_deg} & $(0,0,-0.03)$, $(0,90,0)$ & montáž kamery ako v SDF \\
+\code{pose_max_age} & 0.5\,s & staršia poloha $\rightarrow$ snímka sa preskočí (slow: 1.5\,s) \\
+\code{publish_debug} & false & ladiaci obraz (\code{debug:=true}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Prepínač \code{slow:=true} v \code{follow.launch.py} nastaví hodnoty v zátvorkách
+„slow" pre pomalú simuláciu (RTF $\approx$ 0.25). Ostatné parametre sa nemenia.
+
+% =====================================================================
+\section{Testovanie}
+% =====================================================================
+
+\begin{itemize}
+  \item \code{follow_sim} (offline, bez ROS, s modelom drona \code{SimVehicle}):
+        9 scenárov -- \code{takeoff}, \code{search}, \code{confirm}, \code{track},
+        \code{lost}, \code{abort}, \code{rc} (pilot prevzal), \code{linkloss}
+        a \code{gazebo} (rover ako randomizér, kamera 5--7\,Hz, oneskorenie, náklon).
+        Všetky PASS.
+  \item \code{marker_pose_test} (offline): výpočet polohy značky, všetko PASS.
+  \item \code{fake_target}: falošný rover na kružnici, publikuje len keď je v zábere.
+        Riadenie sa dalo ladiť v Gazebe bez detektora (\code{follow.launch.py fake:=true}).
+  \item \code{check_bringup.sh}, \code{verify_pose.py}, \code{run_follow_test.sh}:
+        §1, §3 a §4 v Gazebe.
+\end{itemize}
+
+\end{document}

@@ -4,8 +4,7 @@
 
 | Balík | Obsah |
 |---|---|
-| `lrs_planning` | plánovanie (A1) |
-| `lrs_control` | riadenie (A1), `follow_mission`, `fake_target`, `follow_sim` |
+| `lrs_follow` | riadenie: `follow_mission`, `fake_target`, `follow_sim` |
 | `lrs_vision` | `aruco_detector`, `marker_pose_test` |
 | `lrs_bringup` | launch súbory, bridge kamier, skripty |
 
@@ -19,13 +18,24 @@
 | `follow_mission/search_path` | `nav_msgs/Path` |
 | `follow_mission/abort` | `std_srvs/Trigger` |
 
+Zadanie 2 je oddelené od Zadania 1 (`src/` v koreni repozitára):
+
+- balíky majú iné mená ako v Zadaní 1 (`lrs_follow` namiesto kópie `lrs_control`,
+  `lrs_planning` Zadanie 2 nepotrebuje), takže sa nebijú, ani keď sú oba workspace
+  na jednom počítači,
+- súbor `COLCON_IGNORE` zabráni tomu, aby build Zadania 1 vošiel do tohto priečinka.
+
 ## Build
 
 ```bash
+source /opt/ros/$ROS_DISTRO/setup.bash
 cd lrs_a2_ws
-colcon build --symlink-install
+colcon build --symlink-install --base-paths src
 source install/setup.bash
 ```
+
+`--base-paths src` je povinné: kvôli `COLCON_IGNORE` by samotné `colcon build`
+v tomto priečinku nenašlo žiadny balík.
 
 ## Bring-up dvoch dronov (§1)
 
@@ -40,7 +50,7 @@ ros2 run lrs_bringup sitl_2x.sh          # --no-build, ak je už zbuildovaný
 tmux attach -t sitl2x                     # Ctrl+b n = ďalší dron, Ctrl+b d = odpojiť
 
 # 3. 2x MAVROS (témy /drone_N/mavros/...) + bridge kamier
-ros2 launch lrs_bringup bringup.launch.py
+ros2 launch lrs_bringup bringup.launch.py   # pri temach /drone_N/mavros/mavros/... pridaj mavros_ns:=drone
 
 # 4. Kontrola §1: každá téma má publishera, MAVROS connected, fx z camera_info, Hz obrazu
 ros2 run lrs_bringup check_bringup.sh
@@ -50,7 +60,7 @@ ros2 run lrs_bringup check_bringup.sh
 |---|---|---|
 | SITL | `--instance 0 --sysid 1` | `--instance 1 --sysid 2` |
 | MAVLink → MAVROS | UDP 14550 | UDP 14560 |
-| MAVROS uzol (namespace) | `drone_1` | `drone_2` |
+| MAVROS namespace | `drone_1/mavros` (s `mavros_ns:=drone`: `drone_1`) | `drone_2/mavros` (s `mavros_ns:=drone`: `drone_2`) |
 | MAVROS témy | `/drone_1/mavros/...` | `/drone_2/mavros/...` |
 | kamera | `/drone_1/down_camera/{image_raw,camera_info}` | `/drone_2/down_camera/{image_raw,camera_info}` |
 

@@ -32,6 +32,21 @@ field() {
   timeout "${3:-10}" ros2 topic echo "$1" --once --field "$2" 2>/dev/null | head -n 20
 }
 
+# zla volba mavros_ns: temy su /drone_N/mavros/mavros/... alebo /drone_N/state
+all_topics="$(timeout 10 ros2 topic list 2>/dev/null)"
+if ! grep -qx "/drone_1/mavros/state" <<<"$all_topics"; then
+  if grep -qx "/drone_1/mavros/mavros/state" <<<"$all_topics"; then
+    printf '\e[33mMAVROS temy su /drone_N/mavros/mavros/... -> tvoja verzia MAVROS potrebuje:\e[0m\n'
+    echo "  ros2 launch lrs_bringup bringup.launch.py mavros_ns:=drone"
+    echo "  (natrvalo: echo 'export LRS_MAVROS_NS=drone' >> ~/.bashrc)"
+    echo
+  elif grep -qx "/drone_1/state" <<<"$all_topics"; then
+    printf '\e[33mMAVROS temy su /drone_N/state -> tvoja verzia MAVROS potrebuje:\e[0m\n'
+    echo "  ros2 launch lrs_bringup bringup.launch.py mavros_ns:=mavros"
+    echo
+  fi
+fi
+
 for n in "${drones[@]}"; do
   ns="/drone_${n}"
   echo "== drone_${n} =="

@@ -1,0 +1,10 @@
+Tento subor oddeluje Zadanie 2 od Zadania 1.
+
+colcon preskoci kazdy priecinok, v ktorom je subor COLCON_IGNORE. Ked sa teda
+Zadanie 1 builduje z ~/lrs_ws (repozitar naklonovany v ~/lrs_ws/src), colcon
+sem nevojde a baliky Zadania 2 nebuilduje.
+
+Zadanie 2 sa builduje odtialto, s --base-paths src (inak colcon nenajde nic):
+
+    cd lrs_a2_ws
+    colcon build --symlink-install --base-paths src

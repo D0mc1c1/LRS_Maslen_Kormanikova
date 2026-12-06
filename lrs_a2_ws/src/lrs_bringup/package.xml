@@ -13,7 +13,7 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>mavros</exec_depend>
   <exec_depend>ros_gz_bridge</exec_depend>
-  <exec_depend>lrs_control</exec_depend>
+  <exec_depend>lrs_follow</exec_depend>
   <exec_depend>lrs_vision</exec_depend>
   <exec_depend>tmux</exec_depend>
   <exec_depend>rclpy</exec_depend>
